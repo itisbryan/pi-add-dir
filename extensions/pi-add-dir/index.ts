@@ -43,6 +43,8 @@ interface AddedDir {
   label: string;
   /** Timestamp when added */
   addedAt: number;
+  /** Set when the directory comes from a config file (read-only) */
+  source?: "config";
 }
 
 interface DirContext {
@@ -106,6 +108,47 @@ function dirExists(dir: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Dirs mapped to `cwd` by config files: global `~/.pi/agent/add-dir.json` and
+ * project-local `<cwd>/.pi/add-dir.json`. Format: { "<name or absolute path>": ["<dir>", ...] }.
+ * Within one file an absolute-path key overrides a basename key; files are unioned.
+ */
+export function configuredDirsFor(cwd: string, home: string = os.homedir()): AddedDir[] {
+  const realCwd = resolveDir(cwd, cwd);
+  const files = [path.join(home, ".pi", "agent", "add-dir.json"), path.join(cwd, ".pi", "add-dir.json")];
+  const out: AddedDir[] = [];
+  for (const file of files) {
+    const text = readFileSafe(file);
+    if (!text) continue;
+    let map: Record<string, unknown>;
+    try {
+      map = JSON.parse(text);
+    } catch {
+      // invalid JSON: skip this file
+      continue;
+    }
+    if (!map || typeof map !== "object") continue;
+    let list: unknown;
+    let byName: unknown;
+    for (const [key, value] of Object.entries(map)) {
+      if (path.isAbsolute(expandTilde(key))) {
+        if (resolveDir(key, cwd) === realCwd) list = value;
+      } else if (key === path.basename(realCwd)) {
+        byName = value;
+      }
+    }
+    list ??= byName;
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (typeof entry !== "string") continue;
+      const abs = resolveDir(entry, cwd);
+      if (abs === realCwd || !dirExists(abs) || out.some(d => d.absolutePath === abs)) continue;
+      out.push({ absolutePath: abs, label: path.basename(abs), addedAt: 0, source: "config" });
+    }
+  }
+  return out;
 }
 
 function readFileSafe(filePath: string): string | null {
@@ -360,7 +403,10 @@ export default function addDirExtension(pi: ExtensionAPI) {
   // that was written when dirs were added/removed. This allows skills from
   // external directories to be discovered as proper /skill:name commands.
   pi.on("resources_discover", (event, _ctx) => {
-    const dirs = readTempState(event.cwd);
+    const dirs = [...readTempState(event.cwd)];
+    for (const c of configuredDirsFor(event.cwd)) {
+      if (!dirs.some(d => d.absolutePath === c.absolutePath)) dirs.push(c);
+    }
     if (dirs.length === 0) return;
 
     const skillPaths = collectSkillPaths(dirs);
@@ -384,6 +430,12 @@ export default function addDirExtension(pi: ExtensionAPI) {
       }
     }
 
+    // Config dirs are derived on every load, never trusted from saved state
+    addedDirs = addedDirs.filter(d => d.source !== "config");
+    for (const c of configuredDirsFor(ctx.cwd)) {
+      if (!addedDirs.some(d => d.absolutePath === c.absolutePath)) addedDirs.push(c);
+    }
+
     // Invalidate cache since we may have switched sessions
     invalidateContextCache();
 
@@ -394,7 +446,7 @@ export default function addDirExtension(pi: ExtensionAPI) {
   }
 
   function persistState(cwd?: string) {
-    pi.appendEntry("add-dir:state", { dirs: addedDirs });
+    pi.appendEntry("add-dir:state", { dirs: addedDirs.filter(d => d.source !== "config") });
     // Also write to temp file for resources_discover
     const effectiveCwd = cwd || currentCwd;
     if (effectiveCwd) {
@@ -546,6 +598,10 @@ export default function addDirExtension(pi: ExtensionAPI) {
     const idx = addedDirs.findIndex(d => d.absolutePath === absolutePath);
     if (idx === -1) {
       return { ok: false, message: `Not found: ${absolutePath}`, hadSkills: false };
+    }
+
+    if (addedDirs[idx].source === "config") {
+      return { ok: false, message: `${addedDirs[idx].label} is defined in an add-dir.json config file; edit the file to remove it.`, hadSkills: false };
     }
 
     // Check if this dir had skills before removing
@@ -754,7 +810,7 @@ export default function addDirExtension(pi: ExtensionAPI) {
         if (dirCtx.skills.size > 0) badges.push(`${dirCtx.skills.size} skill(s)`);
         if (dirCtx.extensionPaths.length > 0) badges.push(`${dirCtx.extensionPaths.length} extension(s)`);
 
-        lines.push(`  📂 ${dir.label}`);
+        lines.push(`  📂 ${dir.label}${dir.source === "config" ? " (config)" : ""}`);
         lines.push(`     ${dir.absolutePath}`);
         if (badges.length > 0) {
           lines.push(`     Found: ${badges.join(", ")}`);

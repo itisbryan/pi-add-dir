@@ -155,6 +155,25 @@ Added directories are stored in the session via `pi.appendEntry()`. When you `/r
 
 A temp file (`/tmp/pi-add-dir-<hash>.json`) is also maintained so `resources_discover` can read the directory list before the session is fully loaded. This file is automatically synced with session state and cleaned up on `session_shutdown`.
 
+### Configured directories
+
+It is possible to aap a session's cwd to directories that load automatically. Two files are read and combined:
+
+- Global: `~/.pi/agent/add-dir.json`
+- Project-local: `<cwd>/.pi/add-dir.json`
+
+```json
+{
+  "foo": ["/some/path/x", "/some/path/y"],
+  "/home/user/bar": ["~/lib/a", "../sibling"]
+}
+```
+
+* A key that is an absolute path (or starts with `~`) matches that exact cwd.
+  * Any other key matches the cwd's directory name. Inside one file, an absolute-path match overrides a name match.
+* Configured directories show `(config)` in `/dirs` and cannot be removed with `/remove-dir`; edit the file instead.
+
+
 ### Extension detection
 
 When adding a directory that contains `.pi/extensions/`, the extension detects them and shows actionable instructions:
