@@ -157,7 +157,7 @@ A temp file (`/tmp/pi-add-dir-<hash>.json`) is also maintained so `resources_dis
 
 ### Configured directories
 
-It is possible to aap a session's cwd to directories that load automatically. Two files are read and combined:
+It is possible to add a session's cwd to directories that load automatically. Two files are read and combined:
 
 - Global: `~/.pi/agent/add-dir.json`
 - Project-local: `<cwd>/.pi/add-dir.json`
