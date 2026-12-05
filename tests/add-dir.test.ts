@@ -11,14 +11,7 @@ type RegisteredCommand = {
 
 const tempDirs: string[] = [];
 
-function useTempStateDir(dir: string): void {
-  vi.stubEnv("TMPDIR", dir);
-  vi.stubEnv("TMP", dir);
-  vi.stubEnv("TEMP", dir);
-}
-
 afterEach(() => {
-  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -53,7 +46,6 @@ describe("add-dir command", () => {
   it("adds an existing literal ~user path", async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-add-dir-command-test-"));
     tempDirs.push(cwd);
-    useTempStateDir(cwd);
     fs.mkdirSync(path.join(cwd, "~user", "project"), { recursive: true });
     const notify = vi.fn();
     const command = registerExtension().get("add-dir");
@@ -66,7 +58,6 @@ describe("add-dir command", () => {
   it("explains unsupported ~user expansion when the literal path is missing", async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-add-dir-command-test-"));
     tempDirs.push(cwd);
-    useTempStateDir(cwd);
     const notify = vi.fn();
     const command = registerExtension().get("add-dir");
 
