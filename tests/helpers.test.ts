@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import * as crypto from "node:crypto";
 import { expandTilde, resolveDir } from "../extensions/pi-add-dir/index.js";
 
 // ---------------------------------------------------------------------------
@@ -23,34 +22,6 @@ function readFileSafe(filePath: string): string | null {
     return fs.readFileSync(filePath, "utf-8");
   } catch {
     return null;
-  }
-}
-
-function cwdHash(cwd: string): string {
-  return crypto.createHash("sha256").update(cwd).digest("hex").slice(0, 12);
-}
-
-function getTempStatePath(cwd: string): string {
-  return path.join(os.tmpdir(), `pi-add-dir-${cwdHash(cwd)}.json`);
-}
-
-interface AddedDir {
-  absolutePath: string;
-  label: string;
-  addedAt: number;
-}
-
-function writeTempState(cwd: string, dirs: AddedDir[]): void {
-  fs.writeFileSync(getTempStatePath(cwd), JSON.stringify({ dirs }), "utf-8");
-}
-
-function readTempState(cwd: string): AddedDir[] {
-  try {
-    const content = fs.readFileSync(getTempStatePath(cwd), "utf-8");
-    const data = JSON.parse(content) as { dirs?: AddedDir[] };
-    return data.dirs ?? [];
-  } catch {
-    return [];
   }
 }
 
@@ -237,40 +208,6 @@ describe("readFileSafe", () => {
 
   it("returns null for missing file", () => {
     expect(readFileSafe(path.join(tmpDir, "missing.md"))).toBeNull();
-  });
-});
-
-describe("temp state", () => {
-  const testCwd = `/tmp/pi-add-dir-test-${Date.now()}`;
-
-  afterEach(() => {
-    try {
-      fs.unlinkSync(getTempStatePath(testCwd));
-    } catch {
-      // ignore
-    }
-  });
-
-  it("round-trips directory state", () => {
-    const dirs: AddedDir[] = [
-      { absolutePath: "/a", label: "a", addedAt: 1 },
-      { absolutePath: "/b", label: "b", addedAt: 2 },
-    ];
-    writeTempState(testCwd, dirs);
-    const result = readTempState(testCwd);
-    expect(result).toEqual(dirs);
-  });
-
-  it("returns empty array when no state file exists", () => {
-    expect(readTempState("/nonexistent-cwd-" + Date.now())).toEqual([]);
-  });
-
-  it("generates deterministic hash for same cwd", () => {
-    expect(cwdHash("/my/project")).toBe(cwdHash("/my/project"));
-  });
-
-  it("generates different hash for different cwd", () => {
-    expect(cwdHash("/a")).not.toBe(cwdHash("/b"));
   });
 });
 

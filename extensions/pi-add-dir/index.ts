@@ -26,7 +26,6 @@ import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-age
 import { Text, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import * as childProcess from "node:child_process";
-import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -117,53 +116,23 @@ function readFileSafe(filePath: string): string | null {
 }
 
 /**
- * Generate a deterministic hash for a cwd to use as a temp file key.
+ * Dirs saved by the parent session (header.parentSession is a pi core field), so a
+ * child session starts with the same dirs. Reads the parent's JSONL file; last state entry wins.
  */
-function cwdHash(cwd: string): string {
-  return crypto.createHash("sha256").update(cwd).digest("hex").slice(0, 12);
-}
-
-/**
- * Path to the temp state file used by resources_discover.
- * Keyed by cwd so different projects don't share state.
- */
-function getTempStatePath(cwd: string): string {
-  return path.join(os.tmpdir(), `pi-add-dir-${cwdHash(cwd)}.json`);
-}
-
-/**
- * Write directory list to the temp state file so resources_discover can read it.
- */
-function writeTempState(cwd: string, dirs: AddedDir[]): void {
-  try {
-    fs.writeFileSync(getTempStatePath(cwd), JSON.stringify({ dirs }), "utf-8");
-  } catch {
-    // Non-critical — temp state is a performance optimization
+export function readParentDirs(parentSessionFile: string): AddedDir[] {
+  const text = readFileSafe(parentSessionFile);
+  if (!text) return [];
+  let dirs: AddedDir[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes("add-dir:state")) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry.type === "custom" && entry.customType === "add-dir:state") dirs = entry.data?.dirs ?? [];
+    } catch {
+      // partially written line: ignore
+    }
   }
-}
-
-/**
- * Read directory list from the temp state file.
- */
-function readTempState(cwd: string): AddedDir[] {
-  try {
-    const content = fs.readFileSync(getTempStatePath(cwd), "utf-8");
-    const data = JSON.parse(content) as { dirs?: AddedDir[] };
-    return data.dirs ?? [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Remove the temp state file for a given cwd.
- */
-function removeTempState(cwd: string): void {
-  try {
-    fs.unlinkSync(getTempStatePath(cwd));
-  } catch {
-    // Already gone or never existed
-  }
+  return dirs.filter(d => dirExists(d.absolutePath));
 }
 
 /**
@@ -349,21 +318,15 @@ export default function addDirExtension(pi: ExtensionAPI) {
   // Per-session state
   let addedDirs: AddedDir[] = [];
 
-  // Track the cwd for temp state file operations
-  let currentCwd: string = "";
-
   // -----------------------------------------------------------------------
   // Resources discovery — register external skills natively
   // -----------------------------------------------------------------------
 
-  // This event fires before session_start, so we read from a temp file
-  // that was written when dirs were added/removed. This allows skills from
-  // external directories to be discovered as proper /skill:name commands.
-  pi.on("resources_discover", (event, _ctx) => {
-    const dirs = readTempState(event.cwd);
-    if (dirs.length === 0) return;
+  // Fires after session_start, so addedDirs (saved + inherited) is already loaded.
+  pi.on("resources_discover", () => {
+    if (addedDirs.length === 0) return;
 
-    const skillPaths = collectSkillPaths(dirs);
+    const skillPaths = collectSkillPaths(addedDirs);
     if (skillPaths.length === 0) return;
 
     return { skillPaths };
@@ -375,31 +338,27 @@ export default function addDirExtension(pi: ExtensionAPI) {
 
   function reconstructState(ctx: ExtensionContext) {
     addedDirs = [];
-    currentCwd = ctx.cwd;
 
+    let hasState = false;
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== "custom") continue;
       if (entry.customType === "add-dir:state") {
         addedDirs = (entry.data as { dirs: AddedDir[] })?.dirs ?? [];
+        hasState = true;
       }
     }
+    // A child session (any subagent tool that sets parentSession) with no saved state inherits its parent's dirs
+    const parent = ctx.sessionManager.getHeader?.()?.parentSession;
+    if (parent && !hasState) addedDirs = readParentDirs(parent);
 
     // Invalidate cache since we may have switched sessions
     invalidateContextCache();
 
-    // Sync temp state file so resources_discover stays current
-    writeTempState(currentCwd, addedDirs);
-
     updateWidget(ctx);
   }
 
-  function persistState(cwd?: string) {
+  function persistState() {
     pi.appendEntry("add-dir:state", { dirs: addedDirs });
-    // Also write to temp file for resources_discover
-    const effectiveCwd = cwd || currentCwd;
-    if (effectiveCwd) {
-      writeTempState(effectiveCwd, addedDirs);
-    }
   }
 
   // -----------------------------------------------------------------------
@@ -506,7 +465,7 @@ export default function addDirExtension(pi: ExtensionAPI) {
     const label = path.basename(absolutePath);
     addedDirs.push({ absolutePath, label, addedAt: Date.now() });
     invalidateContextCache();
-    persistState(cwd);
+    persistState();
     updateWidget(ctx);
 
     // Report what was found
@@ -572,13 +531,6 @@ export default function addDirExtension(pi: ExtensionAPI) {
   pi.on("session_switch", async (_e, ctx) => reconstructState(ctx));
   pi.on("session_fork", async (_e, ctx) => reconstructState(ctx));
   pi.on("session_tree", async (_e, ctx) => reconstructState(ctx));
-
-  // Clean up temp state file on shutdown
-  pi.on("session_shutdown", async () => {
-    if (currentCwd) {
-      removeTempState(currentCwd);
-    }
-  });
 
   // -----------------------------------------------------------------------
   // System prompt injection
