@@ -49,6 +49,10 @@ describe("configuredDirsFor", () => {
   it("ignores invalid JSON and marks entries as config", () => {
     fs.writeFileSync(path.join(home, ".pi", "agent", "add-dir.json"), "{oops");
     expect(paths()).toEqual([]);
+    const errors: string[] = [];
+    configuredDirsFor(cwd, home, m => errors.push(m));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("add-dir.json");
     writeGlobal({ foo: [path.join(root, "x")] });
     expect(configuredDirsFor(cwd, home)[0].source).toBe("config");
   });

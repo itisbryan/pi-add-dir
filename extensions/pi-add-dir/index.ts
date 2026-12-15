@@ -115,7 +115,11 @@ function dirExists(dir: string): boolean {
  * project-local `<cwd>/.pi/add-dir.json`. Format: { "<name or absolute path>": ["<dir>", ...] }.
  * Within one file an absolute-path key overrides a basename key; files are unioned.
  */
-export function configuredDirsFor(cwd: string, home: string = os.homedir()): AddedDir[] {
+export function configuredDirsFor(
+  cwd: string,
+  home: string = os.homedir(),
+  onError?: (message: string) => void,
+): AddedDir[] {
   const realCwd = resolveDir(cwd, cwd);
   const files = [path.join(home, ".pi", "agent", "add-dir.json"), path.join(cwd, ".pi", "add-dir.json")];
   const out: AddedDir[] = [];
@@ -125,8 +129,9 @@ export function configuredDirsFor(cwd: string, home: string = os.homedir()): Add
     let map: Record<string, unknown>;
     try {
       map = JSON.parse(text);
-    } catch {
-      // invalid JSON: skip this file
+    } catch (err) {
+      // invalid JSON: skip this file, but tell the user why their config is ignored
+      onError?.(`add-dir: ignoring ${file}: ${err instanceof Error ? err.message : String(err)}`);
       continue;
     }
     if (!map || typeof map !== "object") continue;
@@ -432,7 +437,7 @@ export default function addDirExtension(pi: ExtensionAPI) {
 
     // Config dirs are derived on every load, never trusted from saved state
     addedDirs = addedDirs.filter(d => d.source !== "config");
-    for (const c of configuredDirsFor(ctx.cwd)) {
+    for (const c of configuredDirsFor(ctx.cwd, os.homedir(), msg => ctx.ui.notify(msg, "error"))) {
       if (!addedDirs.some(d => d.absolutePath === c.absolutePath)) addedDirs.push(c);
     }
 
