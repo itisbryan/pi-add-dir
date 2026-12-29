@@ -22,7 +22,7 @@
  *   Shows active external directories above the editor
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { VERSION, type ExtensionAPI, type ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 import * as childProcess from "node:child_process";
@@ -348,6 +348,12 @@ function buildContextInjection(dirs: AddedDir[]): string {
 export default function addDirExtension(pi: ExtensionAPI) {
   // Per-session state
   let addedDirs: AddedDir[] = [];
+  let reloadRequested = false;
+
+  // Pi 0.87+ defers command dispatch until all agent_settled handlers finish.
+  // Older hosts may treat the command text as a prompt instead.
+  const version = /^(\d+)\.(\d+)\.\d+$/.exec(VERSION);
+  const supportsSettledReload = version !== null && (Number(version[1]) > 0 || Number(version[2]) >= 87);
 
   // Track the cwd for temp state file operations
   let currentCwd: string = "";
@@ -477,7 +483,7 @@ export default function addDirExtension(pi: ExtensionAPI) {
     return input;
   }
 
-  function addDir(dirPath: string, cwd: string, ctx: ExtensionContext): {
+  function addDir(dirPath: string, cwd: string, ctx: ExtensionContext, source: "command" | "tool" = "command"): {
     ok: boolean;
     message: string;
     hasNewSkills: boolean;
@@ -531,7 +537,7 @@ export default function addDirExtension(pi: ExtensionAPI) {
 
     const foundStr = found.length > 0 ? ` Found: ${found.join(", ")}.` : " No context files found.";
     let message = `Added ${label} (${absolutePath}).${foundStr}`;
-    if (hasNewSkills) {
+    if (hasNewSkills && source === "command") {
       message += ` Reloading to register skills as /skill:name commands...`;
     }
 
@@ -575,6 +581,7 @@ export default function addDirExtension(pi: ExtensionAPI) {
 
   // Clean up temp state file on shutdown
   pi.on("session_shutdown", async () => {
+    reloadRequested = false;
     if (currentCwd) {
       removeTempState(currentCwd);
     }
@@ -777,6 +784,33 @@ export default function addDirExtension(pi: ExtensionAPI) {
   // LLM Tool — lets the agent request adding a directory
   // -----------------------------------------------------------------------
 
+  if (supportsSettledReload) {
+    const reloadCommand = "pi-add-dir-reload";
+    pi.registerCommand(reloadCommand, {
+      description: "Reload Pi to register skills from added directories",
+      handler: async (_args, ctx) => {
+        await ctx.reload();
+      },
+    });
+
+    // The pinned Pi 0.64 types predate agent_settled and command dispatch.
+    const settledPi = pi as ExtensionAPI & {
+      on(event: "agent_settled", handler: (event: { aborted?: boolean }, ctx: ExtensionContext & { mode: string }) => void): void;
+      sendUserMessage(text: string, options: { expandPromptTemplates: true }): void;
+    };
+    settledPi.on("agent_settled", (event, ctx) => {
+      if (!reloadRequested) return;
+      reloadRequested = false;
+      if (event.aborted || ctx.mode !== "tui") return;
+      // Pi suffixes duplicate command names. An unresolved slash command is a prompt.
+      if (!pi.getCommands().some(cmd => cmd.source === "extension" && cmd.name === reloadCommand)) {
+        ctx.ui.notify("Run /reload to register directory skills (command name conflict).", "warning");
+        return;
+      }
+      settledPi.sendUserMessage(`/${reloadCommand}`, { expandPromptTemplates: true });
+    });
+  }
+
   pi.registerTool({
     name: "add_directory",
     label: "Add Directory",
@@ -802,7 +836,7 @@ export default function addDirExtension(pi: ExtensionAPI) {
 
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const dirPath = resolveInputPath(params.path.replace(/^@/, ""), ctx.cwd);
-      const result = addDir(dirPath, ctx.cwd, ctx);
+      const result = addDir(dirPath, ctx.cwd, ctx, "tool");
 
       if (!result.ok) {
         throw new Error(result.message);
@@ -820,22 +854,20 @@ export default function addDirExtension(pi: ExtensionAPI) {
       }
       if (dirCtx.skills.size > 0) {
         response.push(`\nDiscovered skills: ${[...dirCtx.skills.keys()].join(", ")}`);
-        response.push("Skills will be registered as /skill:name commands after reload.");
+        if (supportsSettledReload && "mode" in ctx && ctx.mode === "tui") {
+          reloadRequested = true;
+          response.push("Pi will reload after this run to register /skill:name commands.");
+        } else {
+          const hint = "Run /reload in the Pi TUI to register /skill:name commands.";
+          response.push(hint);
+          if (ctx.hasUI) ctx.ui.notify(hint, "info");
+        }
       }
       if (dirCtx.extensionPaths.length > 0) {
         response.push(`\nFound ${dirCtx.extensionPaths.length} extension(s) in .pi/extensions/.`);
         response.push(`To enable: add "${resolveDir(dirPath, ctx.cwd)}/.pi/extensions" to settings.json extensions array, then /reload.`);
       }
       response.push(`\nYou can now access files at: ${resolveDir(dirPath, ctx.cwd)}`);
-
-      // Trigger reload if skills found so they register as /skill:name
-      if (dirCtx.skills.size > 0) {
-        // Schedule the actual reload via a brief delay to let the tool result render first
-        setTimeout(() => {
-          pi.sendUserMessage("/reload", { deliverAs: "followUp" });
-        }, 100);
-        response.push("\nTriggering reload to register skills as /skill:name commands...");
-      }
 
       return {
         content: [{ type: "text", text: response.join("\n") }],
