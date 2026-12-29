@@ -174,7 +174,11 @@ Context injection is cached — the filesystem is only re-scanned when directori
 
 ### Auto-reload behavior
 
-When you add or remove a directory that contains skills, pi automatically reloads to register/unregister those skills as `/skill:name` commands. This is a brief operation — your session state is preserved.
+The `/add-dir`, `/suggest-dirs`, and `/remove-dir` commands reload pi immediately when adding or removing a directory with skills. Your session state is preserved.
+
+If `add_directory` finds skills in the pi TUI (0.87.0 or later), pi reloads once after the run settles, even if the agent added several directories. Pi 1.1.0 and later report cancellations, so cancelled runs skip the reload.
+
+On pi versions before 0.87.0, outside the TUI, or after a skipped reload, run `/reload` in the TUI to register the new `/skill:name` commands.
 
 ## Limitations
 

@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-- **fix:** Queue skill reload without injecting a custom message mid-tool execution, preventing session tree corruption
-
+- **fix:** `add_directory` reloads skills once after the agent settles in the pi TUI (0.87.0+), without injecting a mid-tool message or sending `/reload` as a follow-up prompt. Older hosts show manual reload instructions.
 
 ## 1.3.1
 
