@@ -15,9 +15,9 @@ type Tool = {
   ): Promise<{ content: { text: string }[] }>;
 };
 type Command = { handler(args: string, ctx: { reload(): Promise<void> }): Promise<void> };
-type Handler = (event: { aborted?: boolean }, ctx: { mode: string }) => void;
+type Handler = (event: { aborted?: boolean }, ctx: { mode: string; ui: { notify: () => void } }) => void;
 
-function fixture(cwd: string) {
+function fixture(cwd: string, collision = false) {
   const handlers = new Map<string, Handler[]>();
   const commands = new Map<string, Command>();
   const tools = new Map<string, Tool>();
@@ -31,6 +31,9 @@ function fixture(cwd: string) {
     },
     registerCommand(name: string, command: Command) { commands.set(name, command); },
     registerTool(tool: Tool) { tools.set(tool.name, tool); },
+    getCommands: () => [...commands.keys()].map(name => ({
+      name: collision ? `${name}:1` : name, source: "extension",
+    })),
     sendMessage, sendUserMessage, appendEntry: vi.fn(),
   } as unknown as ExtensionAPI);
 
@@ -49,7 +52,7 @@ function fixture(cwd: string) {
       return result.content[0].text;
     },
     emit(event: string, mode = "tui", aborted?: boolean) {
-      for (const handler of handlers.get(event) ?? []) handler({ aborted }, { mode });
+      for (const handler of handlers.get(event) ?? []) handler({ aborted }, { mode, ui: { notify } });
     },
     async dispatch() {
       const [text, options] = sendUserMessage.mock.calls[0];
@@ -87,6 +90,14 @@ describe("add_directory skill reload", () => {
     expect(f.sendUserMessage).toHaveBeenCalledTimes(1);
     await f.dispatch();
     expect(f.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send a bare command if Pi renamed it to resolve a collision", async () => {
+    const f = fixture(cwd, true);
+    await f.add("one");
+    f.emit("agent_settled");
+    expect(f.sendUserMessage).not.toHaveBeenCalled();
+    expect(f.notify).toHaveBeenCalledWith(expect.stringContaining("/reload"), "warning");
   });
 
   it("does nothing for a plain directory or after shutdown", async () => {

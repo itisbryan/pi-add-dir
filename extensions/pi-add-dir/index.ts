@@ -795,13 +795,18 @@ export default function addDirExtension(pi: ExtensionAPI) {
 
     // The pinned Pi 0.64 types predate agent_settled and command dispatch.
     const settledPi = pi as ExtensionAPI & {
-      on(event: "agent_settled", handler: (event: { aborted?: boolean }, ctx: { mode: string }) => void): void;
+      on(event: "agent_settled", handler: (event: { aborted?: boolean }, ctx: ExtensionContext & { mode: string }) => void): void;
       sendUserMessage(text: string, options: { expandPromptTemplates: true }): void;
     };
     settledPi.on("agent_settled", (event, ctx) => {
       if (!reloadRequested) return;
       reloadRequested = false;
       if (event.aborted || ctx.mode !== "tui") return;
+      // Pi suffixes duplicate command names. An unresolved slash command is a prompt.
+      if (!pi.getCommands().some(cmd => cmd.source === "extension" && cmd.name === reloadCommand)) {
+        ctx.ui.notify("Run /reload to register directory skills (command name conflict).", "warning");
+        return;
+      }
       settledPi.sendUserMessage(`/${reloadCommand}`, { expandPromptTemplates: true });
     });
   }
